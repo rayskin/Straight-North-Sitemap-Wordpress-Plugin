@@ -1,0 +1,11 @@
+.sn-user-sitemap {
+    display: block;
+}
+
+.sn-sitemap-section:not(:first-child) {
+    margin-top: 1.5rem;
+}
+
+.sn-sitemap-heading {
+    margin-bottom: 1rem;
+}
