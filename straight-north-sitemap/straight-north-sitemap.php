@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Straight North Sitemap
- * Description: Generates a user-facing HTML sitemap. Instructions: Place the [straightnorth-sitemap] shortcode on any page.
- * Version: 1.1.2
+ * Description: Generates a user-facing HTML sitemap. <br> Instructions: Place the [straightnorth-sitemap] shortcode on any page.
+ * Version: 1.1.3
  * Author: Straight North
  * Author URI: https://www.straightnorth.com/
  */
@@ -60,12 +60,38 @@ function sns_register_settings() {
     $post_types = get_post_types( array( 'public' => true ), 'objects' );
     
     foreach ( $post_types as $pt ) {
-        // Skip media attachments, structured data (saswp), search-filter-widget, and native pages entirely
-        if ( in_array( $pt->name, array( 'attachment', 'saswp', 'search-filter-widget', 'page' ) ) ) {
+        // Skip media attachments, structured data (saswp), and search-filter-widget entirely
+        if ( in_array( $pt->name, array( 'attachment', 'saswp', 'search-filter-widget' ) ) ) {
             continue;
         }
 
-        // 1. Sort Order Setting
+        // By default, exclude post types where publicly_queryable is false (Native WP 'page' is an exception)
+        if ( ! $pt->publicly_queryable && $pt->name !== 'page' ) {
+            continue;
+        }
+
+        // 1. Disable Post Type Setting (Available for ALL types, including Pages)
+        $disable_setting_name = 'sns_disable_' . $pt->name;
+        register_setting( 'sns_settings_group', $disable_setting_name );
+
+        add_settings_field(
+            $disable_setting_name . '_field',
+            '<strong>' . esc_html( $pt->labels->name ) . '</strong>: Visibility',
+            'sns_cpt_disable_field_cb',
+            'sn-html-sitemap',
+            'sns_mappings_section',
+            array( 
+                'setting_name' => $disable_setting_name,
+                'is_page'      => ( $pt->name === 'page' )
+            )
+        );
+
+        // Standard Pages do not need Sort Order or Parent Mapping settings
+        if ( $pt->name === 'page' ) {
+            continue;
+        }
+
+        // 2. Sort Order Setting
         $sort_setting_name = 'sns_sort_for_' . $pt->name;
         register_setting( 'sns_settings_group', $sort_setting_name );
 
@@ -78,7 +104,7 @@ function sns_register_settings() {
             array( 'setting_name' => $sort_setting_name )
         );
 
-        // 2. Parent Page Mapping
+        // 3. Parent Page Mapping
         $parent_setting_name = 'sns_parent_for_' . $pt->name;
         register_setting( 'sns_settings_group', $parent_setting_name );
 
@@ -107,6 +133,18 @@ function sns_excluded_ids_field_cb() {
 // Callbacks for Section 2
 function sns_mappings_section_cb() {
     echo '<p>Configure how each content type is ordered and where it lives in the sitemap. <br><em>If a parent page is selected, those items will be nested underneath it. If left as "-- None --", they will appear in their own top-level section. Note: Standard Pages are automatically structured by their parent/child hierarchy and menu order.</em></p><hr>';
+}
+
+function sns_cpt_disable_field_cb( $args ) {
+    $setting_name = $args['setting_name'];
+    $checked = get_option( $setting_name, '0' );
+    
+    echo '<label><input type="checkbox" name="' . esc_attr( $setting_name ) . '" value="1" ' . checked( 1, $checked, false ) . ' /> Hide this entire post type from the sitemap</label>';
+    
+    // If it's a page, this is the last setting for this type, so we append the visual break here
+    if ( ! empty( $args['is_page'] ) ) {
+        echo '<br><br><hr>';
+    }
 }
 
 function sns_cpt_sort_field_cb( $args ) {
@@ -165,7 +203,7 @@ function sns_register_plugin_styles() {
         'sns-sitemap-style', 
         plugins_url( 'sns-style.css', __FILE__ ), 
         array(), 
-        '1.1.2' 
+        '1.1.3' 
     );
 }
 
@@ -223,6 +261,17 @@ function sns_render_sitemap_shortcode( $atts ) {
     foreach ( $post_types as $pt ) {
         // Skip media attachments, structured data, and search-filter widgets entirely
         if ( in_array( $pt->name, array( 'attachment', 'saswp', 'search-filter-widget' ) ) ) {
+            continue;
+        }
+
+        // By default, exclude post types where publicly_queryable is false (Native WP 'page' is an exception)
+        if ( ! $pt->publicly_queryable && $pt->name !== 'page' ) {
+            continue;
+        }
+
+        // Check if this specific post type has been manually hidden in the settings
+        $is_disabled = get_option( 'sns_disable_' . $pt->name, '0' );
+        if ( $is_disabled === '1' ) {
             continue;
         }
 
