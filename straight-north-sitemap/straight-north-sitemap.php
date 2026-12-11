@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Straight North Sitemap
  * Description: Generates a user-facing HTML sitemap. <br> Instructions: Place the [straightnorth-sitemap] shortcode on any page.
- * Version: 1.1.3
+ * Version: 1.1.5
  * Author: Straight North
  * Author URI: https://www.straightnorth.com/
  */
@@ -203,30 +203,55 @@ function sns_register_plugin_styles() {
         'sns-sitemap-style', 
         plugins_url( 'sns-style.css', __FILE__ ), 
         array(), 
-        '1.1.3' 
+        '1.1.5'
     );
+}
+
+/**
+ * Check the robots settings for the individual item being listed.
+ */
+function sns_is_noindex( $post_id ) {
+    if ( ! function_exists( 'the_seo_framework' ) ) {
+        return false;
+    }
+
+    $seo = the_seo_framework();
+    $args = array( 'id' => $post_id );
+    if ( method_exists( $seo, 'robots' ) ) {
+        $robots = $seo->robots()->get_generated_meta( $args, array( 'noindex' ) );
+    } elseif ( method_exists( $seo, 'generate_robots_meta' ) ) {
+        $robots = $seo->generate_robots_meta( $args, array( 'noindex' ) );
+    } else {
+        return false;
+    }
+
+    return ! empty( $robots['noindex'] );
 }
 
 /**
  * 2. Helper function to recursively build hierarchical lists
  */
-function sns_build_hierarchical_list( $parent_id, $posts_by_parent ) {
+function sns_build_hierarchical_list( $parent_id, $posts_by_parent, $noindex_ids = array(), $wrap = true ) {
     if ( empty( $posts_by_parent[ $parent_id ] ) ) {
         return '';
     }
 
-    $output = '<ul>';
+    $output = '';
     foreach ( $posts_by_parent[ $parent_id ] as $post ) {
+        if ( isset( $noindex_ids[ $post->ID ] ) ) {
+            // Keep eligible descendants at this level when their parent is hidden.
+            $output .= sns_build_hierarchical_list( $post->ID, $posts_by_parent, $noindex_ids, false );
+            continue;
+        }
+
         $output .= '<li><a href="' . esc_url( get_permalink( $post->ID ) ) . '">' . esc_html( get_the_title( $post->ID ) ) . '</a>';
         
         // Recursively look for children of this post
-        $output .= sns_build_hierarchical_list( $post->ID, $posts_by_parent );
+        $output .= sns_build_hierarchical_list( $post->ID, $posts_by_parent, $noindex_ids );
         
         $output .= '</li>';
     }
-    $output .= '</ul>';
-
-    return $output;
+    return $wrap && $output !== '' ? '<ul class="menu-sitemap">' . $output . '</ul>' : $output;
 }
 
 /**
@@ -257,6 +282,7 @@ function sns_render_sitemap_shortcode( $atts ) {
     $posts_by_parent   = array(); // Holds Pages AND any mapped CPTs
     $unmapped_cpts     = array(); // Holds CPTs that have no parent mapping
     $categorized_posts = array(); // Holds standard Posts if they have no parent mapping
+    $noindex_ids       = array(); // Hidden hierarchy items that may have visible descendants
     
     foreach ( $post_types as $pt ) {
         // Skip media attachments, structured data, and search-filter widgets entirely
@@ -317,6 +343,21 @@ function sns_render_sitemap_shortcode( $atts ) {
 
         // Check if this post type has been mapped to a parent page in settings
         $mapped_parent_id = get_option( 'sns_parent_for_' . $pt->name, '' );
+        $is_in_hierarchy = $pt->hierarchical || ! empty( $mapped_parent_id );
+        foreach ( $posts_array as $key => $post ) {
+            if ( ! sns_is_noindex( $post->ID ) ) {
+                continue;
+            }
+
+            if ( $is_in_hierarchy ) {
+                $noindex_ids[ $post->ID ] = true;
+            } else {
+                unset( $posts_array[ $key ] );
+            }
+        }
+        if ( empty( $posts_array ) ) {
+            continue;
+        }
 
         if ( $pt->name === 'page' ) {
             // Pages naturally go into the hierarchy based on their real WordPress parent
@@ -368,10 +409,11 @@ function sns_render_sitemap_shortcode( $atts ) {
     $output = '<nav class="sn-user-sitemap" aria-label="HTML Sitemap">';
 
     // 1. Render the main Page Hierarchy (which now recursively includes mapped CPTs/Posts)
-    if ( isset( $posts_by_parent[0] ) || ! empty( $posts_by_parent ) ) {
+    $pages_list = sns_build_hierarchical_list( 0, $posts_by_parent, $noindex_ids );
+    if ( $pages_list !== '' ) {
         $output .= '<div class="sn-sitemap-section sn-sitemap-pages">';
         // Removed the <h3>Pages</h3> here as requested
-        $output .= sns_build_hierarchical_list( 0, $posts_by_parent );
+        $output .= $pages_list;
         $output .= '</div>';
     }
 
@@ -382,7 +424,7 @@ function sns_render_sitemap_shortcode( $atts ) {
         foreach ( $categorized_posts as $cat_name => $cat_posts ) {
             $output .= '<div class="sn-sitemap-category" style="margin-left: 20px;">';
             $output .= '<h4>' . esc_html( $cat_name ) . '</h4>';
-            $output .= '<ul>';
+            $output .= '<ul class="menu-sitemap">';
             foreach ( $cat_posts as $p ) {
                 $output .= '<li><a href="' . esc_url( get_permalink( $p->ID ) ) . '">' . esc_html( get_the_title( $p->ID ) ) . '</a></li>';
             }
@@ -394,25 +436,28 @@ function sns_render_sitemap_shortcode( $atts ) {
 
     // 3. Render Unmapped Custom Post Types (Fallback)
     foreach ( $unmapped_cpts as $pt_name => $cpt_data ) {
-        $output .= '<div class="sn-sitemap-section sn-sitemap-' . esc_attr( $pt_name ) . '">';
-        $output .= '<h3 class="sn-sitemap-heading">' . esc_html( $cpt_data['label'] ) . '</h3>';
-        
         if ( $cpt_data['is_hierarchical'] ) {
             // Treat unmapped hierarchical CPTs as their own independent tree
             $cpt_by_parent = array();
             foreach ( $cpt_data['posts'] as $p ) {
                 $cpt_by_parent[ $p->post_parent ][] = $p;
             }
-            $output .= sns_build_hierarchical_list( 0, $cpt_by_parent );
+            $cpt_list = sns_build_hierarchical_list( 0, $cpt_by_parent, $noindex_ids );
+            if ( $cpt_list === '' ) {
+                continue;
+            }
         } else {
             // Standard flat list for non-hierarchical CPTs
-            $output .= '<ul>';
+            $cpt_list = '<ul class="menu-sitemap">';
             foreach ( $cpt_data['posts'] as $p ) {
-                $output .= '<li><a href="' . esc_url( get_permalink( $p->ID ) ) . '">' . esc_html( get_the_title( $p->ID ) ) . '</a></li>';
+                $cpt_list .= '<li><a href="' . esc_url( get_permalink( $p->ID ) ) . '">' . esc_html( get_the_title( $p->ID ) ) . '</a></li>';
             }
-            $output .= '</ul>';
+            $cpt_list .= '</ul>';
         }
-        
+
+        $output .= '<div class="sn-sitemap-section sn-sitemap-' . esc_attr( $pt_name ) . '">';
+        $output .= '<h3 class="sn-sitemap-heading">' . esc_html( $cpt_data['label'] ) . '</h3>';
+        $output .= $cpt_list;
         $output .= '</div>';
     }
 
